@@ -245,8 +245,86 @@ def _gacha_banner_image():
     except Exception:
         return None
 
+def _fetch_text(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read().decode("utf-8", "ignore")
+
+def _html_text(seg):
+    seg = re.sub(r"<script.*?</script>", "", seg, flags=re.S)
+    seg = re.sub(r"<[^>]+>", " ", seg)
+    return re.sub(r"\s+", " ", html_lib.unescape(seg)).strip()
+
+def _abyss_enemy_lines(start, end):
+    """Game8の深境螺旋ページから12層の敵と地脈異常を取る。
+
+    ページの挑戦期間が今期と一致するときだけ返す（古い期の敵を
+    誤って流さないため）。取れなければ None。
+    """
+    try:
+        html = _fetch_text("https://game8.jp/genshin/354051")
+    except Exception as e:
+        print(f"game8 abyss fetch failed {e}", file=sys.stderr); return None
+    m = re.search(r"挑戦期間\s*(\d+)月(\d+)日\s*〜\s*(\d+)月(\d+)日",
+                  _html_text(html[:html.find("敵の情報") + 10]))
+    s = datetime.fromtimestamp(start, JST)
+    e = datetime.fromtimestamp(end, JST)
+    if not m or (int(m.group(1)), int(m.group(2))) != (s.month, s.day) \
+            or (int(m.group(3)), int(m.group(4))) != (e.month, e.day):
+        print("game8 abyss period mismatch", file=sys.stderr); return None
+    i = html.find("敵の情報")
+    seg = html[i:i + 20000]
+    halves = {}
+    parts = re.split(r"【第(\d)間・(前半|後半)】", seg)
+    for j in range(1, len(parts) - 2, 3):
+        num, half, body = parts[j], parts[j + 1], parts[j + 2].split("</td>")[0]
+        names = re.findall(r'alt="([^"]+?)画像"', body)
+        if names:
+            halves[(num, half)] = "、".join(dict.fromkeys(names))
+    if len(halves) < 6:
+        return None
+    lines = ["**12層の敵**"]
+    for num in ("1", "2", "3"):
+        lines.append(f"第{num}間 前半：{halves[(num, '前半')]}"
+                     f"／後半：{halves[(num, '後半')]}")
+    ley = re.search(r"地脈異常\s*【前半】\s*・?(.+?)\s*【後半】\s*・?(.+?)\s*敵の情報",
+                    _html_text(html[max(0, i - 3000):i + 10]))
+    if ley:
+        lines.append(f"**地脈異常**：前半 {ley.group(1)}／後半 {ley.group(2)}")
+    return lines
+
+def _stygian_boss_lines(start):
+    """Game8の幽境の激戦ページからボス3体を取る。
+
+    ページ内の開催期間の開始日が今期と一致するときだけ返す。
+    """
+    try:
+        html = _fetch_text("https://game8.jp/genshin/696138")
+    except Exception as e:
+        print(f"game8 stygian fetch failed {e}", file=sys.stderr); return None
+    s = datetime.fromtimestamp(start, JST)
+    ranges = re.findall(
+        r"(\d{4})/(\d{2})/(\d{2})\s+\d{2}:\d{2}\s*~\s*"
+        r"(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2})", _html_text(html))
+    matched = [r for r in ranges
+               if (int(r[0]), int(r[1]), int(r[2])) == (s.year, s.month, s.day)]
+    if not matched:
+        print("game8 stygian period mismatch", file=sys.stderr); return None
+    bosses = list(dict.fromkeys(
+        re.findall(r"幽境の激戦の(.+?)の攻略・立ち回り解説", html)))[:3]
+    if len(bosses) < 3:
+        return None
+    lines = ["**ボス**：" + "／".join(bosses)]
+    # 地脈活性期間（聖遺物周回）は開催期間より短い方の範囲
+    ends = sorted((int(r[3]), int(r[4]), int(r[5]), int(r[6]), int(r[7]))
+                  for r in matched)
+    if len(ends) >= 2:
+        y, mo, d, hh, mm = ends[0]
+        lines.append(f"**地脈活性期間**：{mo}月{d}日 {hh:02d}:{mm:02d}まで")
+    return lines
+
 def genshin_calendar(seen):
-    """祈願の開始・終了1週間前、螺旋/シアターの開始・終了3日前を通知。"""
+    """祈願の開始・終了1週間前、螺旋/シアター/幽境の開始・終了前を通知。"""
     changed = False
     try:
         cal = _get_json("https://api.ennead.cc/mihoyo/genshin/calendar")
@@ -321,17 +399,76 @@ def genshin_calendar(seen):
         if c.get("special_reward"):
             reward = f"\n**主な報酬**：原石×{c['special_reward'].get('amount','')}"
         key_start = f"challenge:{c['type_name']}:{start}:start"
+        # 深境螺旋は12層の敵情報も付ける。Game8の更新が遅れたら
+        # 更新通知だけ先に出し、敵情報は取れた時点で追って投稿する
+        key_enemy = f"challenge:{c['type_name']}:{start}:enemies"
+        enemy_lines = None
+        if c["type_name"] == "ActTypeTower" and now >= start \
+                and key_enemy not in seen and now < start + 3 * 86400:
+            enemy_lines = _abyss_enemy_lines(start, end)
         if now >= start and key_start not in seen:
+            desc = f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）{reward}"
+            if enemy_lines:
+                desc += "\n\n" + "\n".join(enemy_lines)
             embed = {"title": f"{name} 更新", "color": GAMES["genshin"]["color"],
-                     "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）{reward}",
+                     "description": desc,
                      "footer": {"text": "原神 深境螺旋・シアター"}}
             if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_start):
                 seen.add(key_start); changed = True
+                if enemy_lines:
+                    seen.add(key_enemy)
+        elif enemy_lines:
+            embed = {"title": "深境螺旋 12層の敵", "color": GAMES["genshin"]["color"],
+                     "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）\n\n"
+                                    + "\n".join(enemy_lines),
+                     "footer": {"text": "原神 深境螺旋（Game8）"}}
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_enemy):
+                seen.add(key_enemy); changed = True
         key_end = f"challenge:{c['type_name']}:{start}:end3"
         if end - 3*86400 <= now < end and key_end not in seen:
             embed = {"title": f"{name} 終了まであと3日", "color": GAMES["genshin"]["color"],
                      "description": f"**終了**：{_fmt_ts(end)}（JST）{reward}",
                      "footer": {"text": "原神 深境螺旋・シアター"}}
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_end):
+                seen.add(key_end); changed = True
+    # 幽境の激戦（イベント一覧の ActTypeHardChallenge）
+    for e in cal.get("events", []):
+        if e.get("type_name") != "ActTypeHardChallenge":
+            continue
+        start, end = e.get("start_time") or 0, e.get("end_time") or 0
+        if not start or not end or end < now:
+            continue
+        key_start = f"stygian:{start}:start"
+        key_boss = f"stygian:{start}:bosses"
+        boss_lines = None
+        if now >= start and key_boss not in seen and now < start + 7 * 86400:
+            boss_lines = _stygian_boss_lines(start)
+        if now >= start and key_start not in seen:
+            desc = f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）"
+            if boss_lines:
+                desc += "\n\n" + "\n".join(boss_lines)
+            embed = {"title": "幽境の激戦 開始", "color": GAMES["genshin"]["color"],
+                     "description": desc,
+                     "footer": {"text": "原神 幽境の激戦"}}
+            if e.get("image_url"):
+                embed["image"] = {"url": e["image_url"]}
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_start):
+                seen.add(key_start); changed = True
+                if boss_lines:
+                    seen.add(key_boss)
+        elif boss_lines:
+            embed = {"title": "幽境の激戦 ボス", "color": GAMES["genshin"]["color"],
+                     "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）\n\n"
+                                    + "\n".join(boss_lines),
+                     "footer": {"text": "原神 幽境の激戦（Game8）"}}
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_boss):
+                seen.add(key_boss); changed = True
+        key_end = f"stygian:{start}:end3"
+        if end - 3 * 86400 <= now < end and key_end not in seen:
+            embed = {"title": "幽境の激戦 終了まであと3日",
+                     "color": GAMES["genshin"]["color"],
+                     "description": f"**終了**：{_fmt_ts(end)}（JST）",
+                     "footer": {"text": "原神 幽境の激戦"}}
             if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_end):
                 seen.add(key_end); changed = True
     return changed
