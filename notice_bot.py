@@ -11,7 +11,8 @@ GAMES = {
                 "mentions": {"news": False, "gacha": False,
                              "version": True, "maintenance": True}},
     "starrail": {"gids": 6, "name": "崩壊：スターレイル", "color": 0x5F63B9,
-                 "role": "1582673567945068615", "prefix": "STARRAIL",
+                 "role": "1582905898710474872", "prefix": "STARRAIL",
+                 "roles": {"maintenance": "1582906229632667779"},
                  # スタレも原神と同じくバージョン・メンテナンスのみメンション
                  # （跳躍・記憶・キャラも投稿側でメンションなし）
                  "mentions": {"news": False, "gacha": False,
