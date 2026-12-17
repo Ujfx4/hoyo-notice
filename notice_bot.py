@@ -146,6 +146,12 @@ def main():
                      "description": desc,
                      "footer": {"text": f"{cfg['name']} 公式お知らせ"}}
             img = p.get("cover") or (p.get("images") or [None])[0]
+            if not img:
+                try:
+                    m = re.search(r'<img src="([^"]+)"', fetch_full(pid))
+                    img = m.group(1) if m else None
+                except Exception:
+                    img = None
             if img:
                 embed["image"] = {"url": img}
             payload = {"embeds": [embed],
@@ -185,6 +191,8 @@ JST = timezone(timedelta(hours=9))
 GENSHIN_ROLE = GAMES["genshin"]["role"]
 
 def _get_json(url):
+    if "gi.yatta.moe" in url:  # CDNキャッシュが古い一覧を返すことがある
+        url += ("&" if "?" in url else "?") + f"t={int(_time.time())}"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
@@ -192,17 +200,35 @@ def _get_json(url):
 def _fmt_ts(ts):
     return datetime.fromtimestamp(ts, JST).strftime("%m月%d日 %H:%M")
 
-def _post_env(env_name, embed, mention=True):
+def _post_env(env_name, embed, mention=True, key=None):
     url = os.environ.get(env_name, "")
     if not url:
         print(f"{env_name} 未設定のためスキップ: {embed.get('title','')[:40]}")
         return False
+    if key and key in remote_seen():  # 投稿直前に最新状態と合わせる（重複防止）
+        print(f"投稿済みのためスキップ: {embed.get('title','')[:40]}")
+        return True
     payload = {"embeds": [embed],
                "allowed_mentions": {"roles": [GENSHIN_ROLE]} if mention else {"parse": []}}
     if mention:
         payload["content"] = f"<@&{GENSHIN_ROLE}>"
     post_webhook(url, payload)
     return True
+
+
+def _gacha_banner_image():
+    """公式の祈願告知からガチャ画面の画像URLを取る。"""
+    try:
+        posts = fetch_posts(2)
+        cands = [(int(pid), p) for pid, p in posts.items()
+                 if classify(p["subject"]) == "gacha"]
+        if not cands:
+            return None
+        pid, _ = max(cands)
+        m = re.search(r'<img src="([^"]+)"', fetch_full(str(pid)))
+        return m.group(1) if m else None
+    except Exception:
+        return None
 
 def genshin_calendar(seen):
     """祈願の開始・終了1週間前、螺旋/シアターの開始・終了3日前を通知。"""
@@ -221,8 +247,11 @@ def genshin_calendar(seen):
                 names[str(v["id"])] = v["name"]
         except Exception:
             pass
+    # 日本語データベース未収録の新キャラ・武器用（収録されればそちらが優先）
+    fallback = {"Anastasya": "アナスターシャ", "Danica": "ダニカ",
+                "Silverdawn": "白銀の夜明け", "Torrents of Spring": "春の水"}
     def nm(x):
-        return names.get(str(x["id"]), x["name"])
+        return names.get(str(x["id"])) or fallback.get(x["name"], x["name"])
     # 祈願（同じ期間のものをまとめる）
     banners = [b for b in cal.get("banners", []) if b["end_time"] > now]
     if banners:
@@ -247,7 +276,7 @@ def genshin_calendar(seen):
                      "description": "\n".join(lines) + f"\n\n**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）",
                      "footer": {"text": "原神 祈願"}}
             if thumb: embed["thumbnail"] = {"url": thumb}
-            if _post_env("GENSHIN_GACHA_WEBHOOK", embed):
+            if _post_env("GENSHIN_GACHA_WEBHOOK", embed, key=key_start):
                 seen.add(key_start); changed = True
         key_end = f"banner:{start}:end7"
         if end - 7*86400 <= now < end and key_end not in seen:
@@ -255,7 +284,7 @@ def genshin_calendar(seen):
                      "description": "\n".join(lines) + f"\n\n**終了**：{_fmt_ts(end)}（JST）",
                      "footer": {"text": "原神 祈願"}}
             if thumb: embed["thumbnail"] = {"url": thumb}
-            if _post_env("GENSHIN_GACHA_WEBHOOK", embed):
+            if _post_env("GENSHIN_GACHA_WEBHOOK", embed, key=key_end):
                 seen.add(key_end); changed = True
     # 螺旋・シアター
     jp_names = {"Abyssal Moon Spire": "深境螺旋", "Imaginarium Theater": "幻想シアター"}
@@ -272,14 +301,14 @@ def genshin_calendar(seen):
             embed = {"title": f"{name} 更新", "color": GAMES["genshin"]["color"],
                      "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）{reward}",
                      "footer": {"text": "原神 深境螺旋・シアター"}}
-            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed):
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, key=key_start):
                 seen.add(key_start); changed = True
         key_end = f"challenge:{c['type_name']}:{start}:end3"
         if end - 3*86400 <= now < end and key_end not in seen:
             embed = {"title": f"{name} 終了まであと3日", "color": GAMES["genshin"]["color"],
                      "description": f"**終了**：{_fmt_ts(end)}（JST）{reward}",
                      "footer": {"text": "原神 深境螺旋・シアター"}}
-            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed):
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, key=key_end):
                 seen.add(key_end); changed = True
     return changed
 
@@ -326,7 +355,7 @@ def genshin_leak(seen):
             icon = v.get("icon")
             if icon:
                 embed["thumbnail"] = {"url": f"https://gi.yatta.moe/assets/UI/{icon}.png"}
-            if _post_env("GENSHIN_CHARA_WEBHOOK", embed):
+            if _post_env("GENSHIN_CHARA_WEBHOOK", embed, key=key):
                 seen.add(key); changed = True
     return changed
 
