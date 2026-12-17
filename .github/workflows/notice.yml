@@ -22,6 +22,8 @@ jobs:
       - name: Post notices
         run: python3 notice_bot.py
         env:
+          GENSHIN_ABYSS_WEBHOOK: ${{ secrets.GENSHIN_ABYSS_WEBHOOK }}
+          GENSHIN_CHARA_WEBHOOK: ${{ secrets.GENSHIN_CHARA_WEBHOOK }}
           GENSHIN_NEWS_WEBHOOK: ${{ secrets.GENSHIN_NEWS_WEBHOOK }}
           GENSHIN_GACHA_WEBHOOK: ${{ secrets.GENSHIN_GACHA_WEBHOOK }}
           GENSHIN_VERSION_WEBHOOK: ${{ secrets.GENSHIN_VERSION_WEBHOOK }}
