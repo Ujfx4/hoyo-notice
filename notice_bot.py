@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """原神・スタレ公式お知らせをカテゴリ別Discordチャンネルへ振り分けて投稿する。"""
-import json, os, re, subprocess, sys, time, urllib.request
+import html as html_lib, json, os, re, subprocess, sys, time, urllib.request
 
 GAMES = {
     "genshin": {"gids": 2, "name": "原神", "color": 0xB29DD8,
