@@ -11,7 +11,11 @@ GAMES = {
                 "mentions": {"news": False, "gacha": False,
                              "version": True, "maintenance": True}},
     "starrail": {"gids": 6, "name": "崩壊：スターレイル", "color": 0x5F63B9,
-                 "role": "1582673567945068615", "prefix": "STARRAIL"},
+                 "role": "1582673567945068615", "prefix": "STARRAIL",
+                 # スタレも原神と同じくバージョン・メンテナンスのみメンション
+                 # （跳躍・記憶・キャラも投稿側でメンションなし）
+                 "mentions": {"news": False, "gacha": False,
+                              "version": True, "maintenance": True}},
 }
 # カテゴリ -> (Secret名の接尾辞, ロールメンションするか)
 CATEGORIES = {
@@ -185,6 +189,16 @@ def main():
             changed = True
     except Exception as e:
         print(f"genshin_leak failed {e}", file=sys.stderr)
+    try:
+        if starrail_calendar(seen):
+            changed = True
+    except Exception as e:
+        print(f"starrail_calendar failed {e}", file=sys.stderr)
+    try:
+        if starrail_leak(seen):
+            changed = True
+    except Exception as e:
+        print(f"starrail_leak failed {e}", file=sys.stderr)
     if changed:
         json.dump(sorted(seen), open(SEEN_PATH, "w", encoding="utf-8"),
                   ensure_ascii=False, indent=0)
@@ -198,7 +212,7 @@ JST = timezone(timedelta(hours=9))
 GENSHIN_ROLE = GAMES["genshin"]["role"]
 
 def _get_json(url):
-    if "gi.yatta.moe" in url:  # CDNキャッシュが古い一覧を返すことがある
+    if "yatta.moe" in url:  # CDNキャッシュが古い一覧を返すことがある
         url += ("&" if "?" in url else "?") + f"t={int(_time.time())}"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -231,10 +245,10 @@ def _post_env(env_name, embed, mention=False, key=None, keys=None):
     return True
 
 
-def _gacha_banner_image():
-    """公式の祈願告知からガチャ画面の画像URLを取る。"""
+def _gacha_banner_image(gids=2):
+    """公式の祈願/跳躍告知からガチャ画面の画像URLを取る。"""
     try:
-        posts = fetch_posts(2)
+        posts = fetch_posts(gids)
         cands = [(int(pid), p) for pid, p in posts.items()
                  if classify(p["subject"]) == "gacha"]
         if not cands:
@@ -571,6 +585,185 @@ def genshin_leak(seen):
                      keys=[f"leak:{kind}:{k}" for k, _ in new_items]):
             for k, _ in new_items:
                 seen.add(f"leak:{kind}:{k}")
+            changed = True
+    return changed
+
+# ===== スタレ 追加機能（跳躍日程・記憶系・リーク） =====
+SR_COLOR = GAMES["starrail"]["color"]
+
+def _sr_clean(name):
+    """Yattaのルビ記法 {RUBY_B#よみ}漢字{RUBY_E#} 等を落とす。"""
+    name = re.sub(r"\{RUBY_B#[^}]*\}", "", name or "")
+    name = name.replace("{RUBY_E#}", "")
+    return re.sub(r"</?unbreak>", "", name)
+
+def starrail_calendar(seen):
+    """跳躍の開始・終了1週間前、記憶系の更新・終了3日前を通知。"""
+    changed = False
+    try:
+        cal = _get_json("https://api.ennead.cc/mihoyo/starrail/calendar?lang=ja")
+    except Exception as e:
+        print(f"sr calendar fetch failed {e}", file=sys.stderr); return changed
+    now = _time.time()
+    # 跳躍（同じ期間のキャラ/光円錐バナーをまとめる。期間が複数並行する）
+    periods = {}
+    for b in cal.get("banners", []):
+        if b["end_time"] > now:
+            periods.setdefault((b["start_time"], b["end_time"]), []).append(b)
+    banner_img = None
+    for (start, end), group in sorted(periods.items()):
+        if now < start:
+            continue  # 開始前は通知しない（開始時点で出す）
+        lines, thumb = [], None
+        for b in group:
+            chars = b.get("characters") or []
+            cones = b.get("light_cones") or []
+            if chars:
+                star5 = "、".join(c["name"] for c in chars if c["rarity"] == 5)
+                star4 = "、".join(c["name"] for c in chars if c["rarity"] == 4)
+                lines.append(f"**キャラ跳躍**：★5 {star5}" + (f"／★4 {star4}" if star4 else ""))
+                thumb = thumb or chars[0].get("icon")
+            if cones:
+                star5 = "、".join(c["name"] for c in cones if c["rarity"] == 5)
+                lines.append(f"**光円錐跳躍**：★5 {star5}")
+        def add_banner_image(embed):
+            nonlocal banner_img
+            if banner_img is None:
+                banner_img = _gacha_banner_image(6) or ""
+            if banner_img:  # 公式告知の跳躍画面画像を大きく表示
+                embed["image"] = {"url": banner_img}
+            elif thumb:
+                embed["thumbnail"] = {"url": thumb}
+        key_start = f"sr-banner:{start}:{end}:start"
+        if key_start not in seen:
+            embed = {"title": "跳躍開催中", "color": SR_COLOR,
+                     "description": "\n".join(lines) + f"\n\n**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）",
+                     "footer": {"text": "崩壊：スターレイル 跳躍"}}
+            add_banner_image(embed)
+            if _post_env("STARRAIL_GACHA_WEBHOOK", embed, mention=False, key=key_start):
+                seen.add(key_start); changed = True
+        key_end = f"sr-banner:{start}:{end}:end7"
+        if end - 7*86400 <= now < end and key_end not in seen:
+            embed = {"title": "跳躍終了まであと1週間", "color": SR_COLOR,
+                     "description": "\n".join(lines) + f"\n\n**終了**：{_fmt_ts(end)}（JST）",
+                     "footer": {"text": "崩壊：スターレイル 跳躍"}}
+            add_banner_image(embed)
+            if _post_env("STARRAIL_GACHA_WEBHOOK", embed, mention=False, key=key_end):
+                seen.add(key_end); changed = True
+    # 混沌の記憶・虚構叙事・末日幻影・異相の仲裁
+    # （Game8の敵情報は期間表記が不安定で誤投稿の危険があるため付けない）
+    jp_names = {"ChallengeTypeChasm": "混沌の記憶",
+                "ChallengeTypeStory": "虚構叙事",
+                "ChallengeTypeBoss": "末日幻影",
+                "ChallengeTypePeak": "異相の仲裁"}
+    for c in cal.get("challenges", []):
+        start, end = c["start_time"], c["end_time"]
+        if not start or end < now:
+            continue
+        name = jp_names.get(c["type_name"], c["name"])
+        season = c.get("name") or ""
+        label = f"{name}「{season}」" if season and season != name else name
+        reward = ""
+        sr = c.get("special_reward")
+        if sr:
+            reward = f"\n**主な報酬**：{sr.get('name','星玉')}×{sr.get('amount','')}"
+        key_start = f"sr-challenge:{c['type_name']}:{start}:start"
+        if now >= start and key_start not in seen:
+            embed = {"title": f"{label} 更新", "color": SR_COLOR,
+                     "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）{reward}",
+                     "footer": {"text": "崩壊：スターレイル 記憶など"}}
+            if _post_env("STARRAIL_ABYSS_WEBHOOK", embed, mention=False, key=key_start):
+                seen.add(key_start); changed = True
+        key_end = f"sr-challenge:{c['type_name']}:{start}:end3"
+        if end - 3*86400 <= now < end and key_end not in seen:
+            embed = {"title": f"{label} 終了まであと3日", "color": SR_COLOR,
+                     "description": f"**終了**：{_fmt_ts(end)}（JST）{reward}",
+                     "footer": {"text": "崩壊：スターレイル 記憶など"}}
+            if _post_env("STARRAIL_ABYSS_WEBHOOK", embed, mention=False, key=key_end):
+                seen.add(key_end); changed = True
+    return changed
+
+def starrail_leak(seen):
+    """Project Amberに追加された新キャラ・光円錐・遺物をリークとして投稿。
+    同じ種類が複数ある場合は1つのメッセージにまとめる。"""
+    changed = False
+    kinds = [("avatar", "新キャラ"), ("equipment", "新光円錐"), ("relic", "新遺物")]
+    paths = {"Warrior": "壊滅", "Rogue": "巡狩", "Mage": "知恵", "Shaman": "調和",
+             "Warlock": "虚無", "Knight": "存護", "Priest": "豊穣", "Memory": "記憶",
+             "Elation": "愉悦"}
+    elements = {"Physical": "物理", "Fire": "炎", "Ice": "氷", "Thunder": "雷",
+                "Wind": "風", "Quantum": "量子", "Imaginary": "虚数"}
+    materials = {}
+    for kind, label in kinds:
+        try:
+            items = _get_json(f"https://sr.yatta.moe/api/v2/jp/{kind}")["data"]["items"]
+        except Exception as e:
+            print(f"sr yatta {kind} failed {e}", file=sys.stderr); continue
+        seen |= remote_seen()  # 先行実行が投稿済みの分を除いてからまとめる
+        first_run = not any(s.startswith(f"srleak:{kind}:") for s in seen)
+        new_items = [(k, v) for k, v in items.items()
+                     if f"srleak:{kind}:{k}" not in seen]
+        if not new_items:
+            continue
+        if first_run:  # 初回は投稿せず記録だけ
+            for k, _ in new_items:
+                seen.add(f"srleak:{kind}:{k}")
+            changed = True
+            continue
+        blocks = []
+        for k, v in new_items:
+            lines = [f"**{_sr_clean(v.get('name',''))}**"]
+            types = v.get("types") or {}
+            if kind == "avatar":
+                elem = elements.get(types.get("combatType"), types.get("combatType", ""))
+                path = paths.get(types.get("pathType"), types.get("pathType", ""))
+                lines[0] += f"（★{v.get('rank','')} ／ {elem}・{path}）"
+                try:
+                    detail = _get_json(f"https://sr.yatta.moe/api/v2/jp/avatar/{k}")["data"]
+                    if not materials:
+                        mitems = _get_json("https://sr.yatta.moe/api/v2/jp/item")["data"]["items"]
+                        materials = {str(m["id"]): _sr_clean(m["name"])
+                                     for m in mitems.values()}
+                    costs = {}
+                    for stage in detail.get("upgrade") or []:
+                        for mid, cnt in (stage.get("costItems") or {}).items():
+                            if mid != "2":  # 信用ポイントは省く
+                                costs[mid] = costs.get(mid, 0) + cnt
+                    if costs:
+                        mat = "、".join(f"{materials.get(mid, mid)}×{cnt}"
+                                        for mid, cnt in costs.items())
+                        lines.append(f"昇格素材（合計）：{mat}")
+                except Exception:
+                    pass
+            elif kind == "equipment":
+                path = paths.get(types.get("pathType"), types.get("pathType", ""))
+                lines[0] += f"（★{v.get('rank','')} ／ {path}）"
+            elif kind == "relic":
+                lines[0] += "（次元界オーナメント）" if v.get("isPlanarSuit") \
+                    else "（トンネル遺物）"
+                try:
+                    detail = _get_json(f"https://sr.yatta.moe/api/v2/jp/relic/{k}")["data"]
+                    for pieces, skill in sorted((detail.get("skillList") or {}).items()):
+                        desc = _sr_clean(skill.get("description", ""))
+                        for n, vals in (skill.get("params") or {}).items():
+                            val = vals[0] if vals else 0
+                            shown = str(round(val * 100)) if 0 < val < 1 else \
+                                str(int(val)) if float(val).is_integer() else str(val)
+                            desc = desc.replace(f"#{n}[i]", shown)
+                        lines.append(f"{pieces}セット：{desc}")
+                except Exception:
+                    pass
+            blocks.append("\n".join(lines))
+        title = f"【リーク】{label}" + (f"（{len(new_items)}件）" if len(new_items) > 1
+                                       else f"：{_sr_clean(new_items[0][1].get('name',''))}")
+        embed = {"title": title, "color": SR_COLOR,
+                 "description": "\n\n".join(blocks)[:3800]
+                                + "\n\n-# リーク情報のため変更の可能性があります",
+                 "footer": {"text": "崩壊：スターレイル リーク（Project Amber）"}}
+        if _post_env("STARRAIL_CHARA_WEBHOOK", embed, mention=False,
+                     keys=[f"srleak:{kind}:{k}" for k, _ in new_items]):
+            for k, _ in new_items:
+                seen.add(f"srleak:{kind}:{k}")
             changed = True
     return changed
 
