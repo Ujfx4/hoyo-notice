@@ -11,7 +11,7 @@ GAMES = {
 }
 # カテゴリ -> (Secret名の接尾辞, ロールメンションするか)
 CATEGORIES = {
-    "news": ("NEWS_WEBHOOK", True),
+    "news": ("NEWS_WEBHOOK", False),
     "gacha": ("GACHA_WEBHOOK", True),
     "version": ("VERSION_WEBHOOK", True),
     "maintenance": ("MAINTENANCE_WEBHOOK", True),
