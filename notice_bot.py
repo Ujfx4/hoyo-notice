@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """原神・スタレ公式お知らせをカテゴリ別Discordチャンネルへ振り分けて投稿する。"""
-import json, os, re, sys, urllib.request
+import json, os, re, subprocess, sys, time, urllib.request
 
 GAMES = {
     "genshin": {"gids": 2, "name": "原神", "color": 0xB29DD8,
@@ -16,6 +16,7 @@ CATEGORIES = {
     "maintenance": ("MAINTENANCE_WEBHOOK", True),
 }
 SEEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen.json")
+REMOTE_SEEN = "https://raw.githubusercontent.com/Ujfx4/hoyo-notice/main/seen.json"
 UA = {"User-Agent": "Mozilla/5.0", "x-rpc-language": "ja-jp"}
 
 def classify(subject):
@@ -40,6 +41,33 @@ def fetch_posts(gids):
             posts[p["post_id"]] = p
     return posts
 
+def remote_seen():
+    """main の最新 seen.json を取る。
+
+    concurrency で直列化されても後続の実行はトリガー時点の古い
+    コミットを checkout するため、手元の seen.json だけ見ると
+    先行実行が投稿済みのお知らせをもう一度投稿してしまう
+    （交換コード版で実際に起きた）。投稿前に必ず合わせる。
+    """
+    try:
+        subprocess.run(["git", "fetch", "--quiet", "origin", "main"],
+                       check=True, timeout=30, capture_output=True,
+                       cwd=os.path.dirname(SEEN_PATH))
+        out = subprocess.run(["git", "show", "origin/main:seen.json"],
+                             check=True, timeout=30, capture_output=True,
+                             text=True, cwd=os.path.dirname(SEEN_PATH))
+        return set(json.loads(out.stdout))
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(f"{REMOTE_SEEN}?t={int(time.time())}",
+                                     headers={"User-Agent": "hoyo-notice"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return set(json.load(r))
+    except Exception as e:
+        print(f"remote seen check failed: {e}", file=sys.stderr)
+        return set()
+
 def post_webhook(url, payload):
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "User-Agent": "hoyo-notice"})
@@ -50,6 +78,7 @@ def main():
     seen = set()
     if os.path.exists(SEEN_PATH):
         seen = set(json.load(open(SEEN_PATH, encoding="utf-8")))
+    seen |= remote_seen()
     changed = False
     for game, cfg in GAMES.items():
         try:
@@ -79,6 +108,10 @@ def main():
                        "allowed_mentions": {"roles": [cfg["role"]]} if mention else {"parse": []}}
             if mention:
                 payload["content"] = f"<@&{cfg['role']}>"
+            if key in remote_seen():  # 投稿直前にも最新状態と合わせる
+                seen.add(key); changed = True
+                print(f"{game}: 投稿済みのためスキップ {p['subject'][:40]}")
+                continue
             try:
                 post_webhook(url, payload)
             except Exception as e:
