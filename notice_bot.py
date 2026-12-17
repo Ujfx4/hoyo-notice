@@ -4,13 +4,14 @@ import html as html_lib, json, os, re, subprocess, sys, time, urllib.request
 
 GAMES = {
     "genshin": {"gids": 2, "name": "原神", "color": 0xB29DD8,
-                "role": "1582673231465283645", "prefix": "GENSHIN"},
+                "role": "1582905809313079388", "prefix": "GENSHIN",
+                "roles": {"maintenance": "1582906229632667779"}},
     "starrail": {"gids": 6, "name": "崩壊：スターレイル", "color": 0x5F63B9,
                  "role": "1582673567945068615", "prefix": "STARRAIL"},
 }
 # カテゴリ -> (Secret名の接尾辞, ロールメンションするか)
 CATEGORIES = {
-    "news": ("NEWS_WEBHOOK", False),
+    "news": ("NEWS_WEBHOOK", True),
     "gacha": ("GACHA_WEBHOOK", True),
     "version": ("VERSION_WEBHOOK", True),
     "maintenance": ("MAINTENANCE_WEBHOOK", True),
@@ -154,10 +155,11 @@ def main():
                     img = None
             if img:
                 embed["image"] = {"url": img}
+            role = cfg.get("roles", {}).get(cat, cfg["role"])
             payload = {"embeds": [embed],
-                       "allowed_mentions": {"roles": [cfg["role"]]} if mention else {"parse": []}}
+                       "allowed_mentions": {"roles": [role]} if mention else {"parse": []}}
             if mention:
-                payload["content"] = f"<@&{cfg['role']}>"
+                payload["content"] = f"<@&{role}>"
             if key in remote_seen():  # 投稿直前にも最新状態と合わせる
                 seen.add(key); changed = True
                 print(f"{game}: 投稿済みのためスキップ {p['subject'][:40]}")
