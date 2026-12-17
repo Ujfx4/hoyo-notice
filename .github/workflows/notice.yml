@@ -1,0 +1,42 @@
+name: hoyo-notice
+
+on:
+  schedule:
+    - cron: "5,20,35,50 * * * *"
+    - cron: "12,27,42,57 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hoyo-notice
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Post notices
+        run: python3 notice_bot.py
+        env:
+          GENSHIN_NEWS_WEBHOOK: ${{ secrets.GENSHIN_NEWS_WEBHOOK }}
+          GENSHIN_GACHA_WEBHOOK: ${{ secrets.GENSHIN_GACHA_WEBHOOK }}
+          GENSHIN_VERSION_WEBHOOK: ${{ secrets.GENSHIN_VERSION_WEBHOOK }}
+          GENSHIN_MAINTENANCE_WEBHOOK: ${{ secrets.GENSHIN_MAINTENANCE_WEBHOOK }}
+          STARRAIL_NEWS_WEBHOOK: ${{ secrets.STARRAIL_NEWS_WEBHOOK }}
+          STARRAIL_GACHA_WEBHOOK: ${{ secrets.STARRAIL_GACHA_WEBHOOK }}
+          STARRAIL_VERSION_WEBHOOK: ${{ secrets.STARRAIL_VERSION_WEBHOOK }}
+          STARRAIL_MAINTENANCE_WEBHOOK: ${{ secrets.STARRAIL_MAINTENANCE_WEBHOOK }}
+      - name: Save state
+        run: |
+          git config user.name "hoyo-notice-bot"
+          git config user.email "bot@users.noreply.github.com"
+          if [ -n "$(git status --porcelain seen.json)" ]; then
+            git add seen.json
+            git commit -m "chore: update seen posts"
+            git pull --rebase --autostash
+            git push
+          fi
