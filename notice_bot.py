@@ -5,7 +5,11 @@ import html as html_lib, json, os, re, subprocess, sys, time, urllib.request
 GAMES = {
     "genshin": {"gids": 2, "name": "原神", "color": 0xB29DD8,
                 "role": "1582905809313079388", "prefix": "GENSHIN",
-                "roles": {"maintenance": "1582906229632667779"}},
+                "roles": {"maintenance": "1582906229632667779"},
+                # 原神は全体お知らせ・祈願はメンションなし
+                # （キャラ・螺旋系も投稿側でメンションなし）
+                "mentions": {"news": False, "gacha": False,
+                             "version": True, "maintenance": True}},
     "starrail": {"gids": 6, "name": "崩壊：スターレイル", "color": 0x5F63B9,
                  "role": "1582673567945068615", "prefix": "STARRAIL"},
 }
@@ -137,6 +141,7 @@ def main():
             p = posts[pid]
             cat = classify(p["subject"])
             suffix, mention = CATEGORIES[cat]
+            mention = cfg.get("mentions", {}).get(cat, mention)
             url = os.environ.get(f"{cfg['prefix']}_{suffix}", "")
             if not url:
                 print(f"{game} {cat}: webhook未設定のためスキップ {p['subject'][:40]}")
@@ -202,14 +207,22 @@ def _get_json(url):
 def _fmt_ts(ts):
     return datetime.fromtimestamp(ts, JST).strftime("%m月%d日 %H:%M")
 
-def _post_env(env_name, embed, mention=True, key=None):
+def _post_env(env_name, embed, mention=False, key=None, keys=None):
     url = os.environ.get(env_name, "")
     if not url:
         print(f"{env_name} 未設定のためスキップ: {embed.get('title','')[:40]}")
         return False
-    if key and key in remote_seen():  # 投稿直前に最新状態と合わせる（重複防止）
-        print(f"投稿済みのためスキップ: {embed.get('title','')[:40]}")
-        return True
+    keys = list(keys) if keys else ([key] if key else [])
+    if keys:  # 投稿直前に最新状態と合わせる（重複防止）
+        remote = remote_seen()
+        already = [k for k in keys if k in remote]
+        if len(already) == len(keys):
+            print(f"投稿済みのためスキップ: {embed.get('title','')[:40]}")
+            return True
+        if already:
+            # 一部だけ投稿済みなら今回は送らず、次回に残りだけまとめる
+            print(f"一部投稿済みのため次回へ回す: {embed.get('title','')[:40]}")
+            return False
     payload = {"embeds": [embed],
                "allowed_mentions": {"roles": [GENSHIN_ROLE]} if mention else {"parse": []}}
     if mention:
@@ -272,21 +285,30 @@ def genshin_calendar(seen):
                 star5 = "、".join(nm(w) for w in weaps if w["rarity"] == 5)
                 lines.append(f"**武器祈願**：★5 {star5}")
         start, end = period
+        banner_img = None
+        def add_banner_image(embed):
+            nonlocal banner_img
+            if banner_img is None:
+                banner_img = _gacha_banner_image() or ""
+            if banner_img:  # 公式告知のガチャ画面画像を大きく表示
+                embed["image"] = {"url": banner_img}
+            elif thumb:
+                embed["thumbnail"] = {"url": thumb}
         key_start = f"banner:{start}:start"
         if now >= start and key_start not in seen:
             embed = {"title": "祈願開催中", "color": GAMES["genshin"]["color"],
                      "description": "\n".join(lines) + f"\n\n**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）",
                      "footer": {"text": "原神 祈願"}}
-            if thumb: embed["thumbnail"] = {"url": thumb}
-            if _post_env("GENSHIN_GACHA_WEBHOOK", embed, key=key_start):
+            add_banner_image(embed)
+            if _post_env("GENSHIN_GACHA_WEBHOOK", embed, mention=False, key=key_start):
                 seen.add(key_start); changed = True
         key_end = f"banner:{start}:end7"
         if end - 7*86400 <= now < end and key_end not in seen:
             embed = {"title": "祈願終了まであと1週間", "color": GAMES["genshin"]["color"],
                      "description": "\n".join(lines) + f"\n\n**終了**：{_fmt_ts(end)}（JST）",
                      "footer": {"text": "原神 祈願"}}
-            if thumb: embed["thumbnail"] = {"url": thumb}
-            if _post_env("GENSHIN_GACHA_WEBHOOK", embed, key=key_end):
+            add_banner_image(embed)
+            if _post_env("GENSHIN_GACHA_WEBHOOK", embed, mention=False, key=key_end):
                 seen.add(key_end); changed = True
     # 螺旋・シアター
     jp_names = {"Abyssal Moon Spire": "深境螺旋", "Imaginarium Theater": "幻想シアター"}
@@ -303,19 +325,20 @@ def genshin_calendar(seen):
             embed = {"title": f"{name} 更新", "color": GAMES["genshin"]["color"],
                      "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）{reward}",
                      "footer": {"text": "原神 深境螺旋・シアター"}}
-            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, key=key_start):
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_start):
                 seen.add(key_start); changed = True
         key_end = f"challenge:{c['type_name']}:{start}:end3"
         if end - 3*86400 <= now < end and key_end not in seen:
             embed = {"title": f"{name} 終了まであと3日", "color": GAMES["genshin"]["color"],
                      "description": f"**終了**：{_fmt_ts(end)}（JST）{reward}",
                      "footer": {"text": "原神 深境螺旋・シアター"}}
-            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, key=key_end):
+            if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_end):
                 seen.add(key_end); changed = True
     return changed
 
 def genshin_leak(seen):
-    """Project Amberに追加された新キャラ・武器・聖遺物をリークとして投稿。"""
+    """Project Amberに追加された新キャラ・武器・聖遺物をリークとして投稿。
+    同じ種類が複数ある場合は1つのメッセージにまとめる。"""
     changed = False
     kinds = [("avatar", "新キャラ"), ("weapon", "新武器"), ("reliquary", "新聖遺物")]
     materials = {}
@@ -324,17 +347,22 @@ def genshin_leak(seen):
             items = _get_json(f"https://gi.yatta.moe/api/v2/jp/{kind}")["data"]["items"]
         except Exception as e:
             print(f"yatta {kind} failed {e}", file=sys.stderr); continue
+        seen |= remote_seen()  # 先行実行が投稿済みの分を除いてからまとめる
         first_run = not any(s.startswith(f"leak:{kind}:") for s in seen)
-        for k, v in items.items():
-            key = f"leak:{kind}:{k}"
-            if key in seen:
-                continue
-            # 初回（種まき前）は投稿せず記録だけ
-            if first_run:
-                seen.add(key); changed = True; continue
-            desc_lines = []
+        new_items = [(k, v) for k, v in items.items()
+                     if f"leak:{kind}:{k}" not in seen]
+        if not new_items:
+            continue
+        if first_run:  # 初回は投稿せず記録だけ
+            for k, _ in new_items:
+                seen.add(f"leak:{kind}:{k}")
+            changed = True
+            continue
+        blocks = []
+        for k, v in new_items:
+            lines = [f"**{v.get('name','')}**"]
             if kind == "avatar":
-                desc_lines.append(f"★{v.get('rank','')} ／ {v.get('element','')}")
+                lines[0] += f"（★{v.get('rank','')} ／ {v.get('element','')}）"
                 try:
                     detail = _get_json(f"https://gi.yatta.moe/api/v2/jp/avatar/{k}")["data"]
                     if not materials:
@@ -347,18 +375,29 @@ def genshin_leak(seen):
                     if costs:
                         mat = "、".join(f"{materials.get(mid, mid)}×{cnt}"
                                         for mid, cnt in costs.items())
-                        desc_lines.append(f"**突破素材（合計）**：{mat}")
+                        lines.append(f"突破素材（合計）：{mat}")
                 except Exception:
                     pass
-            embed = {"title": f"【リーク】{label}：{v.get('name','')}",
-                     "color": GAMES["genshin"]["color"],
-                     "description": "\n".join(desc_lines) + "\n\n-# リーク情報のため変更の可能性があります",
-                     "footer": {"text": "原神 リーク（Project Amber）"}}
-            icon = v.get("icon")
-            if icon:
-                embed["thumbnail"] = {"url": f"https://gi.yatta.moe/assets/UI/{icon}.png"}
-            if _post_env("GENSHIN_CHARA_WEBHOOK", embed, key=key):
-                seen.add(key); changed = True
+            elif kind == "weapon" and v.get("rank"):
+                lines[0] += f"（★{v['rank']}）"
+            elif kind == "reliquary":
+                affixes = list((v.get("affixList") or {}).values())
+                if affixes:
+                    lines.append("／".join(affixes))
+            blocks.append("\n".join(lines))
+        title = f"【リーク】{label}" + (f"（{len(new_items)}件）" if len(new_items) > 1 else f"：{new_items[0][1].get('name','')}")
+        embed = {"title": title,
+                 "color": GAMES["genshin"]["color"],
+                 "description": "\n\n".join(blocks)[:3800] + "\n\n-# リーク情報のため変更の可能性があります",
+                 "footer": {"text": "原神 リーク（Project Amber）"}}
+        icon = new_items[0][1].get("icon")
+        if icon:
+            embed["thumbnail"] = {"url": f"https://gi.yatta.moe/assets/UI/{icon}.png"}
+        if _post_env("GENSHIN_CHARA_WEBHOOK", embed, mention=False,
+                     keys=[f"leak:{kind}:{k}" for k, _ in new_items]):
+            for k, _ in new_items:
+                seen.add(f"leak:{kind}:{k}")
+            changed = True
     return changed
 
 if __name__ == "__main__":
