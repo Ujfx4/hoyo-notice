@@ -323,6 +323,39 @@ def _stygian_boss_lines(start):
         lines.append(f"**地脈活性期間**：{mo}月{d}日 {hh:02d}:{mm:02d}まで")
     return lines
 
+def _theater_info_lines(start):
+    """Game8の幻想シアターページから指定元素・キャスト・ボスを取る。
+
+    ページが今期（開始月）の内容のときだけ返す。
+    """
+    try:
+        html = _fetch_text("https://game8.jp/genshin/611605")
+    except Exception as e:
+        print(f"game8 theater fetch failed {e}", file=sys.stderr); return None
+    s = datetime.fromtimestamp(start, JST)
+    if f"【{s.month}月更新】" not in html and f"{s.month}月の幻想シアター" not in html:
+        print("game8 theater period mismatch", file=sys.stderr); return None
+    text = _html_text(html)
+    i = text.find("元素タイプ制限と該当キャラクター一覧")
+    if i < 0:
+        return None
+    seg = text[i:i + 600]
+    m = re.search(r"元素タイプ制限\s+((?:\S+元素\s*){3})特別招待キャスト\s+"
+                  r"(\S+(?:\s+\S+){3})\s+開幕キャスト\s+(\S+(?:\s+\S+){5})", seg)
+    if not m:
+        return None
+    elements = "・".join(e.replace("元素", "") for e in m.group(1).split())
+    lines = [f"**指定元素**：{elements}",
+             f"**開幕キャスト**：{'、'.join(m.group(3).split())}",
+             f"**特別招待キャスト**：{'、'.join(m.group(2).split())}"]
+    bosses = {}
+    for act, boss in re.findall(r"(\d+)幕の(.+?)は", html):
+        bosses.setdefault(act, _html_text(boss))
+    if bosses:
+        lines.append("**ボス**：" + "／".join(
+            f"{act}幕 {bosses[act]}" for act in sorted(bosses, key=int)))
+    return lines
+
 def genshin_calendar(seen):
     """祈願の開始・終了1週間前、螺旋/シアター/幽境の開始・終了前を通知。"""
     changed = False
@@ -399,13 +432,15 @@ def genshin_calendar(seen):
         if c.get("special_reward"):
             reward = f"\n**主な報酬**：原石×{c['special_reward'].get('amount','')}"
         key_start = f"challenge:{c['type_name']}:{start}:start"
-        # 深境螺旋は12層の敵情報も付ける。Game8の更新が遅れたら
-        # 更新通知だけ先に出し、敵情報は取れた時点で追って投稿する
+        # 深境螺旋は12層の敵、幻想シアターは指定元素・キャスト・ボスも付ける。
+        # Game8の更新が遅れたら更新通知だけ先に出し、情報は取れた時点で追って投稿する
         key_enemy = f"challenge:{c['type_name']}:{start}:enemies"
         enemy_lines = None
-        if c["type_name"] == "ActTypeTower" and now >= start \
-                and key_enemy not in seen and now < start + 3 * 86400:
-            enemy_lines = _abyss_enemy_lines(start, end)
+        if now >= start and key_enemy not in seen and now < end - 3 * 86400:
+            if c["type_name"] == "ActTypeTower":
+                enemy_lines = _abyss_enemy_lines(start, end)
+            elif c["type_name"] == "ActTypeRoleCombat":
+                enemy_lines = _theater_info_lines(start)
         if now >= start and key_start not in seen:
             desc = f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）{reward}"
             if enemy_lines:
@@ -418,10 +453,12 @@ def genshin_calendar(seen):
                 if enemy_lines:
                     seen.add(key_enemy)
         elif enemy_lines:
-            embed = {"title": "深境螺旋 12層の敵", "color": GAMES["genshin"]["color"],
+            title = "深境螺旋 12層の敵" if c["type_name"] == "ActTypeTower" \
+                else "幻想シアター 情報"
+            embed = {"title": title, "color": GAMES["genshin"]["color"],
                      "description": f"**期間**：{_fmt_ts(start)} ～ {_fmt_ts(end)}（JST）\n\n"
                                     + "\n".join(enemy_lines),
-                     "footer": {"text": "原神 深境螺旋（Game8）"}}
+                     "footer": {"text": "原神 深境螺旋・シアター（Game8）"}}
             if _post_env("GENSHIN_ABYSS_WEBHOOK", embed, mention=False, key=key_enemy):
                 seen.add(key_enemy); changed = True
         key_end = f"challenge:{c['type_name']}:{start}:end3"
