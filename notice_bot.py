@@ -28,6 +28,50 @@ def classify(subject):
         return "version"
     return "news"
 
+
+def fetch_full(post_id):
+    url = f"https://bbs-api-os.hoyolab.com/community/post/wapi/getPostFull?post_id={post_id}"
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)["data"]["post"]["post"].get("content", "")
+
+def summarize(content, post_id=None):
+    """本文から要点だけ抜き出す：概要1文＋見出し（期間・報酬など）とその内容。"""
+    html = ""
+    if post_id:
+        try:
+            html = fetch_full(post_id)
+        except Exception:
+            html = ""
+    if html and "<" in html:
+        blocks = []
+        for m in re.finditer(r"<(h[1-6]|p)[^>]*>(.*?)</\1>", html, re.S):
+            tag, inner = m.group(1), m.group(2)
+            text = re.sub(r"<[^>]+>", "", inner)
+            text = html_lib.unescape(re.sub(r"\s+", " ", text)).strip()
+            if text:
+                blocks.append((tag, text))
+        lines, head_done = [], False
+        i = 0
+        while i < len(blocks) and len(lines) < 5:
+            tag, text = blocks[i]
+            if re.match(r"^(旅人の皆さまへ|開拓者の皆さまへ|親愛なる)", text):
+                i += 1; continue
+            if tag.startswith("h"):
+                nxt = blocks[i+1][1] if i+1 < len(blocks) and blocks[i+1][0] == "p" else ""
+                if re.search(r"期間|報酬|日時|時間|内容|対象|方法|補償|祈願|跳躍", text) and nxt:
+                    lines.append(f"**{text.rstrip('：:')}**：{nxt[:120]}")
+                    i += 2; continue
+                i += 1; continue
+            if not head_done:
+                lines.insert(0, text[:140]); head_done = True
+            i += 1
+        if lines:
+            return "\n".join(lines)[:500]
+    text = re.sub(r"\s+", " ", content or "").strip()
+    text = re.sub(r"^(旅人の皆さまへ|開拓者の皆さまへ)\s*", "", text)
+    return text[:200]
+
 def fetch_posts(gids):
     posts = {}
     for t in (1, 2, 3):
@@ -96,7 +140,7 @@ def main():
             if not url:
                 print(f"{game} {cat}: webhook未設定のためスキップ {p['subject'][:40]}")
                 continue
-            desc = re.sub(r"\s+", " ", p.get("content", "")).strip()[:300]
+            desc = summarize(p.get("content", ""), pid)
             embed = {"title": p["subject"][:256], "color": cfg["color"],
                      "url": f"https://www.hoyolab.com/article/{pid}",
                      "description": desc,
