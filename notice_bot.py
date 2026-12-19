@@ -186,6 +186,11 @@ def main():
     except Exception as e:
         print(f"genshin_calendar failed {e}", file=sys.stderr)
     try:
+        if genshin_nanoka_leak(seen):
+            changed = True
+    except Exception as e:
+        print(f"genshin_nanoka_leak failed {e}", file=sys.stderr)
+    try:
         if genshin_leak(seen):
             changed = True
     except Exception as e:
@@ -195,6 +200,11 @@ def main():
             changed = True
     except Exception as e:
         print(f"starrail_calendar failed {e}", file=sys.stderr)
+    try:
+        if starrail_nanoka_leak(seen):
+            changed = True
+    except Exception as e:
+        print(f"starrail_nanoka_leak failed {e}", file=sys.stderr)
     try:
         if starrail_leak(seen):
             changed = True
@@ -589,6 +599,154 @@ def genshin_leak(seen):
             changed = True
     return changed
 
+# ===== nanoka.cc リーク（原神・スタレ共通の取得口） =====
+def _nanoka_manifest(game):
+    """manifest から nanoka の最新バージョンと新規ID一覧を取る。
+
+    一覧JSONには Amber 側に無い旧項目（千星奇域の武器など）も混ざるため、
+    投稿対象は manifest の new（最新データで追加された分）に絞る。
+    """
+    manifest = _get_json(
+        f"https://static.nanoka.cc/manifest.json?t={int(_time.time())}")
+    return manifest[game]
+
+def _nanoka_list(game, version, category):
+    return _get_json(
+        f"https://static.nanoka.cc/{game}/{version}/{category}.json")
+
+def genshin_nanoka_leak(seen):
+    """nanoka.cc（gi.nanoka.cc）に追加された新キャラ・武器・聖遺物を投稿。
+
+    ID体系が Project Amber と同じなので seen のキーも共通にし、
+    どちらか先に載った方で投稿して二重投稿を防ぐ。
+    """
+    changed = False
+    try:
+        manifest = _nanoka_manifest("gi")
+        version = manifest["latest"]
+    except Exception as e:
+        print(f"nanoka gi manifest failed {e}", file=sys.stderr)
+        return changed
+    elements = {"Pyro": "炎", "Hydro": "水", "Anemo": "風", "Electro": "雷",
+                "Dendro": "草", "Cryo": "氷", "Geo": "岩"}
+    weapon_types = {"WEAPON_SWORD_ONE_HAND": "片手剣",
+                    "WEAPON_CLAYMORE": "両手剣", "WEAPON_POLE": "長柄武器",
+                    "WEAPON_BOW": "弓", "WEAPON_CATALYST": "法器"}
+    sub_stats = {"FIGHT_PROP_CRITICAL": "会心率",
+                 "FIGHT_PROP_CRITICAL_HURT": "会心ダメージ",
+                 "FIGHT_PROP_ATTACK_PERCENT": "攻撃力%",
+                 "FIGHT_PROP_HP_PERCENT": "HP%",
+                 "FIGHT_PROP_DEFENSE_PERCENT": "防御力%",
+                 "FIGHT_PROP_ELEMENT_MASTERY": "元素熟知",
+                 "FIGHT_PROP_CHARGE_EFFICIENCY": "元素チャージ効率",
+                 "FIGHT_PROP_PHYSICAL_ADD_HURT": "物理ダメージ",
+                 "FIGHT_PROP_HEAL_ADD": "与える治療効果"}
+    kinds = [("character", "avatar", "新キャラ"),
+             ("weapon", "weapon", "新武器"),
+             ("artifact", "reliquary", "新聖遺物")]
+    for category, kind, label in kinds:
+        try:
+            items = _nanoka_list("gi", version, category)
+        except Exception as e:
+            print(f"nanoka gi {category} failed {e}", file=sys.stderr)
+            continue
+        seen |= remote_seen()  # 先行実行が投稿済みの分を除いてからまとめる
+        def seen_id(k, v):
+            # 旅人は nanoka が 10000005-4、Amber が 10000005-anemo 形式
+            if "-" in k:
+                return f"{k.split('-')[0]}-{str(v.get('element','')).lower()}"
+            return k
+        manifest_new = {str(i) for i in
+                        (manifest.get("new") or {}).get(category, [])}
+        new_items = [(k, v) for k, v in items.items()
+                     if k.split("-")[0] in manifest_new
+                     and f"leak:{kind}:{seen_id(k, v)}" not in seen
+                     and f"leak:{kind}:{k.split('-')[0]}" not in seen]
+        if not new_items:
+            continue
+        blocks = []
+        for k, v in new_items:
+            detail_id = k.split("-")[0]
+            url = f"https://gi.nanoka.cc/{category}/{detail_id}"
+            if kind == "reliquary":
+                affixes = list((v.get("set") or {}).values())
+                name = ""
+                if affixes:
+                    name = (affixes[0].get("name") or {}).get("ja", "")
+                lines = [f"**{name or v.get('ja') or v.get('en','')}**"]
+                for i, affix in enumerate(affixes):
+                    desc = (affix.get("desc") or {}).get("ja", "")
+                    if desc:
+                        lines.append(f"{2 if i == 0 else 4}セット：{desc}")
+            elif kind == "avatar":
+                rank = {"QUALITY_ORANGE": 5, "QUALITY_PURPLE": 4}.get(
+                    v.get("rank"), "")
+                elem = elements.get(v.get("element"), v.get("element") or "")
+                wtype = weapon_types.get(v.get("weapon"), "")
+                detail = "・".join(x for x in (elem, wtype) if x)
+                head = f"**{v.get('ja') or v.get('en','')}**"
+                if rank or detail:
+                    head += "（" + " ／ ".join(
+                        x for x in (f"★{rank}" if rank else "", detail)
+                        if x) + "）"
+                lines = [head]
+                try:
+                    detail = _get_json(
+                        f"https://static.nanoka.cc/gi/{version}/ja"
+                        f"/character/{detail_id}.json")
+                    costs = {}
+                    for stage in (detail.get("materials") or {}).get(
+                            "ascensions") or []:
+                        for mat in stage.get("mats") or []:
+                            mat_name = mat.get("name") or \
+                                f"名称未定の素材（ID:{mat.get('id')}）"
+                            costs[mat_name] = costs.get(mat_name, 0) + \
+                                mat.get("count", 0)
+                    if costs:
+                        lines.append("突破素材（合計）：" + "、".join(
+                            f"{n}×{c}" for n, c in costs.items()))
+                except Exception:
+                    pass
+            else:  # weapon
+                wtype = weapon_types.get(v.get("type"), "")
+                head = f"**{v.get('ja') or v.get('en','')}**"
+                rank = v.get("rank") or ""
+                if rank or wtype:
+                    head += "（" + " ／ ".join(
+                        x for x in (f"★{rank}" if rank else "", wtype)
+                        if x) + "）"
+                lines = [head]
+                sub = sub_stats.get(v.get("sub"), v.get("sub") or "")
+                stats = []
+                if v.get("atk"):
+                    stats.append(f"基礎攻撃力：{v['atk']}")
+                if sub:
+                    stats.append(f"サブステ：{sub}")
+                if stats:
+                    lines.append(" ／ ".join(stats))
+            lines.append(f"[nanokaで見る](<{url}>)")
+            blocks.append("\n".join(lines))
+        first_name = blocks[0].split("\n")[0].strip("*")
+        title = f"【リーク】{label}" + \
+            (f"（{len(new_items)}件）" if len(new_items) > 1
+             else f"：{first_name}")
+        embed = {"title": title,
+                 "color": GAMES["genshin"]["color"],
+                 "description": "\n\n".join(blocks)[:3800]
+                                + "\n\n-# リーク情報のため変更の可能性があります",
+                 "footer": {"text": "原神 リーク（nanoka.cc）"}}
+        post_keys = []
+        for k, v in new_items:
+            post_keys.append(f"leak:{kind}:{seen_id(k, v)}")
+            # 旅人以外は Amber 側が基本IDのみで記録するため基本IDも残す
+            if k.split("-")[0] not in ("10000005", "10000007"):
+                post_keys.append(f"leak:{kind}:{k.split('-')[0]}")
+        if _post_env("GENSHIN_CHARA_WEBHOOK", embed, mention=False,
+                     keys=post_keys):
+            seen.update(post_keys)
+            changed = True
+    return changed
+
 # ===== スタレ 追加機能（跳躍日程・記憶系・リーク） =====
 SR_COLOR = GAMES["starrail"]["color"]
 
@@ -761,6 +919,112 @@ def starrail_leak(seen):
                  "description": "\n\n".join(blocks)[:3800]
                                 + "\n\n-# リーク情報のため変更の可能性があります",
                  "footer": {"text": "崩壊：スターレイル リーク（Project Amber）"}}
+        if _post_env("STARRAIL_CHARA_WEBHOOK", embed, mention=False,
+                     keys=[f"srleak:{kind}:{k}" for k, _ in new_items]):
+            for k, _ in new_items:
+                seen.add(f"srleak:{kind}:{k}")
+            changed = True
+    return changed
+
+def starrail_nanoka_leak(seen):
+    """nanoka.cc（hsr.nanoka.cc）に追加された新キャラ・光円錐・遺物を投稿。
+
+    ID体系が Project Amber と同じなので seen のキーも共通にし、
+    どちらか先に載った方で投稿して二重投稿を防ぐ。
+    """
+    changed = False
+    try:
+        manifest = _nanoka_manifest("hsr")
+        version = manifest["latest"]
+    except Exception as e:
+        print(f"nanoka hsr manifest failed {e}", file=sys.stderr)
+        return changed
+    paths = {"Warrior": "壊滅", "Rogue": "巡狩", "Mage": "知恵",
+             "Shaman": "調和", "Warlock": "虚無", "Knight": "存護",
+             "Priest": "豊穣", "Memory": "記憶", "Elation": "愉悦"}
+    elements = {"Physical": "物理", "Fire": "炎", "Ice": "氷",
+                "Thunder": "雷", "Wind": "風", "Quantum": "量子",
+                "Imaginary": "虚数"}
+    kinds = [("character", "avatar", "新キャラ"),
+             ("lightcone", "equipment", "新光円錐"),
+             ("relicset", "relic", "新遺物")]
+    for category, kind, label in kinds:
+        try:
+            items = _nanoka_list("hsr", version, category)
+        except Exception as e:
+            print(f"nanoka hsr {category} failed {e}", file=sys.stderr)
+            continue
+        seen |= remote_seen()  # 先行実行が投稿済みの分を除いてからまとめる
+        manifest_new = {str(i) for i in
+                        (manifest.get("new") or {}).get(category, [])}
+        new_items = [(k, v) for k, v in items.items()
+                     if k in manifest_new
+                     and f"srleak:{kind}:{k}" not in seen]
+        if not new_items:
+            continue
+        blocks = []
+        for k, v in new_items:
+            page = "relic" if category == "relicset" else category
+            url = f"https://hsr.nanoka.cc/{page}/{k}"
+            name = _sr_clean(v.get("ja") or v.get("en", ""))
+            rank_match = re.search(r"(\d+)$", str(v.get("rank", "")))
+            rank = rank_match.group(1) if rank_match else ""
+            if kind == "avatar":
+                elem = elements.get(v.get("damageType"),
+                                    v.get("damageType", ""))
+                path = paths.get(v.get("baseType"), v.get("baseType", ""))
+                lines = [f"**{name}**（★{rank} ／ {elem}・{path}）"]
+                try:
+                    detail = _get_json(
+                        f"https://static.nanoka.cc/hsr/{version}/ja"
+                        f"/character/{k}.json")
+                    item_names = _get_json(
+                        f"https://static.nanoka.cc/hsr/{version}"
+                        f"/ja/item.json")
+                    costs = {}
+                    stats = detail.get("stats") or {}
+                    stages = stats.values() if isinstance(stats, dict) \
+                        else stats
+                    for stage in stages:
+                        for cost in stage.get("cost") or []:
+                            item_id = str(cost.get("item_id"))
+                            costs[item_id] = costs.get(item_id, 0) + \
+                                cost.get("item_num", 0)
+                    if costs:
+                        ordered = [i for i in costs if i != "2"] + \
+                            (["2"] if "2" in costs else [])
+                        lines.append("昇格素材（合計）：" + "、".join(
+                            f"{(item_names.get(i) or {}).get('item_name') or f'素材（ID:{i}）'}"
+                            f"×{costs[i]:,}" for i in ordered))
+                except Exception:
+                    pass
+            elif kind == "equipment":
+                path = paths.get(v.get("baseType"), v.get("baseType", ""))
+                lines = [f"**{name}**（★{rank} ／ {path}）",
+                         f"基礎攻撃力：{v.get('atk','')}"]
+            else:  # relic
+                suit = "次元界オーナメント" if k.isdigit() and int(k) >= 300 \
+                    else "トンネル遺物"
+                lines = [f"**{name}**（{suit}）"]
+                for pieces, skill in sorted((v.get("set") or {}).items()):
+                    desc = _sr_clean(skill.get("ja", ""))
+                    for i, val in enumerate(skill.get("ParamList") or [], 1):
+                        shown = str(round(val * 100)) if 0 < val < 1 else \
+                            str(int(val)) if float(val).is_integer() \
+                            else str(val)
+                        desc = desc.replace(f"#{i}[i]", shown)
+                    if desc:
+                        lines.append(f"{pieces}セット：{desc}")
+            lines.append(f"[nanokaで見る](<{url}>)")
+            blocks.append("\n".join(lines))
+        first_name = blocks[0].split("\n")[0].strip("*")
+        title = f"【リーク】{label}" + \
+            (f"（{len(new_items)}件）" if len(new_items) > 1
+             else f"：{first_name}")
+        embed = {"title": title, "color": SR_COLOR,
+                 "description": "\n\n".join(blocks)[:3800]
+                                + "\n\n-# リーク情報のため変更の可能性があります",
+                 "footer": {"text": "崩壊：スターレイル リーク（nanoka.cc）"}}
         if _post_env("STARRAIL_CHARA_WEBHOOK", embed, mention=False,
                      keys=[f"srleak:{kind}:{k}" for k, _ in new_items]):
             for k, _ in new_items:
