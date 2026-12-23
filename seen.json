@@ -566,6 +566,8 @@
 "sr-banner:1794362400:1797948000:start",
 "sr-banner:1796209200:1797948000:end7",
 "sr-banner:1796209200:1797948000:start",
+"sr-banner:1797991200:1799837940:start",
+"sr-banner:1797991200:1801425540:start",
 "sr-challenge:ChallengeTypeBoss:1794798000:start",
 "sr-challenge:ChallengeTypeChasm:1797217200:start",
 "sr-challenge:ChallengeTypePeak:1794351600:end3",
@@ -983,5 +985,6 @@
 "starrail:47893861",
 "starrail:47903289",
 "starrail:47904098",
-"starrail:47911800"
+"starrail:47911800",
+"starrail:47912836"
 ]
